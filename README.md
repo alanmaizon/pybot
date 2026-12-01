@@ -154,27 +154,11 @@ have loaded. PDF extraction is intentionally not included yet because it would r
 additional browser parser and larger dependency; the current implementation accepts only the four
 plain-text formats above.
 
-## Optional CampusPulse integration
-
-PyBot can fetch a read-only, aggregate alert summary from the CampusPulse API. It requires a
-CampusPulse Staff or Administrator bearer token and makes requests only when you enter the command:
-
-```sh
-export CAMPUSPULSE_API_URL=http://localhost:8080
-export CAMPUSPULSE_API_TOKEN="<local Staff or Administrator token>"
-python -m pybot -p "campuspulse alerts for CS-SYN-101"
-```
-
-The URL defaults to `http://localhost:8080`; non-local HTTP URLs are rejected, so use HTTPS for a
-remote API. PyBot reports counts by alert rule and status only; it does not display student names,
-IDs, or case details. Keep the token in your local environment, and use synthetic data for this
-portfolio project.
-
 ## What is in this repository
 
 | Path | What it holds |
 |---|---|
-| `bot/` | PyBot's rule-based modules and shared parts, with an optional CampusPulse adapter |
+| `bot/` | PyBot's rule-based modules and shared parts |
 | `pybot.py` | the command line shown above. It contains no chatbot logic |
 | `tests/` | tests for the command line: `python -m unittest discover -s tests` |
 | `assets/` | the banner and the chart |
