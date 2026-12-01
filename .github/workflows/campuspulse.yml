@@ -1,0 +1,59 @@
+name: CampusPulse CI
+
+on:
+  push:
+    paths:
+      - "CampusPulse/**"
+      - ".github/workflows/campuspulse.yml"
+  pull_request:
+    paths:
+      - "CampusPulse/**"
+      - ".github/workflows/campuspulse.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: CampusPulse
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - run: dotnet restore CampusPulse.slnx
+      - run: dotnet test CampusPulse.slnx --no-restore
+      - run: dotnet format CampusPulse.slnx --verify-no-changes --no-restore
+      - run: docker build --tag campuspulse-api:ci .
+
+  postgres-integration:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_DB: campuspulse_test
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d campuspulse_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    defaults:
+      run:
+        working-directory: CampusPulse
+    env:
+      CAMPUSPULSE_TEST_POSTGRES_CONNECTION_STRING: Host=localhost;Port=5432;Database=campuspulse_test;Username=postgres;Password=postgres
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - run: dotnet test CampusPulse.slnx

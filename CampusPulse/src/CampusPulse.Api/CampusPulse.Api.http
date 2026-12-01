@@ -1,0 +1,35 @@
+@CampusPulse.Api_HostAddress = http://localhost:5057
+@administratorToken = replace-with-an-administrator-bearer-token
+@courseId = 00000000-0000-0000-0000-000000000001
+@missingCourseId = 00000000-0000-0000-0000-000000000099
+
+### API liveness (public)
+GET {{CampusPulse.Api_HostAddress}}/health/live
+Accept: application/json
+
+###
+
+### API readiness (public; checks database connectivity)
+GET {{CampusPulse.Api_HostAddress}}/health/ready
+Accept: application/json
+
+###
+
+### Engagement evaluation status (Administrator role required)
+GET {{CampusPulse.Api_HostAddress}}/api/operations/engagement-evaluation
+Authorization: Bearer {{administratorToken}}
+Accept: application/json
+
+###
+
+### Aggregate course alert counts (Staff or Administrator role required)
+GET {{CampusPulse.Api_HostAddress}}/api/courses/{{courseId}}/alerts/summary
+Authorization: Bearer {{administratorToken}}
+Accept: application/json
+
+###
+
+### Missing course alert summary (404)
+GET {{CampusPulse.Api_HostAddress}}/api/courses/{{missingCourseId}}/alerts/summary
+Authorization: Bearer {{administratorToken}}
+Accept: application/json

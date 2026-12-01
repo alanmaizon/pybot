@@ -1,0 +1,149 @@
+name: Deploy CampusPulse to Azure Container Apps
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: campuspulse-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: production
+    env:
+      AZURE_RESOURCE_GROUP: ${{ vars.AZURE_RESOURCE_GROUP }}
+      AZURE_CONTAINER_APP_NAME: ${{ vars.AZURE_CONTAINER_APP_NAME }}
+      AZURE_CONTAINER_REGISTRY: ${{ vars.AZURE_CONTAINER_REGISTRY }}
+      CAMPUSPULSE_CONNECTION_STRING: ${{ secrets.CAMPUSPULSE_CONNECTION_STRING }}
+      CAMPUSPULSE_AUTHORITY: ${{ secrets.CAMPUSPULSE_AUTHORITY }}
+      CAMPUSPULSE_AUDIENCE: ${{ secrets.CAMPUSPULSE_AUDIENCE }}
+      CAMPUSPULSE_ROLE_CLAIM_TYPE: ${{ vars.CAMPUSPULSE_ROLE_CLAIM_TYPE }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Test CampusPulse
+        working-directory: CampusPulse
+        run: dotnet test CampusPulse.slnx
+
+      - name: Validate deployment configuration
+        env:
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+        run: |
+          set -euo pipefail
+          : "${AZURE_CLIENT_ID:?Required GitHub secret AZURE_CLIENT_ID is missing.}"
+          : "${AZURE_TENANT_ID:?Required GitHub secret AZURE_TENANT_ID is missing.}"
+          : "${AZURE_SUBSCRIPTION_ID:?Required GitHub secret AZURE_SUBSCRIPTION_ID is missing.}"
+          : "${AZURE_RESOURCE_GROUP:?Required production variable AZURE_RESOURCE_GROUP is missing.}"
+          : "${AZURE_CONTAINER_APP_NAME:?Required production variable AZURE_CONTAINER_APP_NAME is missing.}"
+          : "${AZURE_CONTAINER_REGISTRY:?Required production variable AZURE_CONTAINER_REGISTRY is missing.}"
+          : "${CAMPUSPULSE_CONNECTION_STRING:?Required GitHub secret CAMPUSPULSE_CONNECTION_STRING is missing.}"
+          : "${CAMPUSPULSE_AUTHORITY:?Required GitHub secret CAMPUSPULSE_AUTHORITY is missing.}"
+          : "${CAMPUSPULSE_AUDIENCE:?Required GitHub secret CAMPUSPULSE_AUDIENCE is missing.}"
+          if [[ "$CAMPUSPULSE_AUTHORITY" != https://* ]]; then
+            echo "::error::CAMPUSPULSE_AUTHORITY must use HTTPS."
+            exit 1
+          fi
+
+      - name: Sign in to Azure with GitHub OIDC
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Build and push image to Azure Container Registry
+        id: image
+        env:
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+        run: |
+          set -euo pipefail
+          registry_server="$(az acr show \
+            --name "$AZURE_CONTAINER_REGISTRY" \
+            --resource-group "$AZURE_RESOURCE_GROUP" \
+            --query loginServer \
+            --output tsv)"
+          image="$registry_server/campuspulse-api:${GITHUB_SHA}"
+          az acr login --name "$AZURE_CONTAINER_REGISTRY"
+          docker build --platform linux/amd64 --tag "$image" CampusPulse
+          docker push "$image"
+          echo "name=$image" >> "$GITHUB_OUTPUT"
+
+      - name: Configure registry access and runtime secrets
+        env:
+          CAMPUSPULSE_CONNECTION_STRING: ${{ secrets.CAMPUSPULSE_CONNECTION_STRING }}
+          CAMPUSPULSE_AUTHORITY: ${{ secrets.CAMPUSPULSE_AUTHORITY }}
+          CAMPUSPULSE_AUDIENCE: ${{ secrets.CAMPUSPULSE_AUDIENCE }}
+        run: |
+          set -euo pipefail
+          registry_server="$(az acr show \
+            --name "$AZURE_CONTAINER_REGISTRY" \
+            --resource-group "$AZURE_RESOURCE_GROUP" \
+            --query loginServer \
+            --output tsv)"
+          az containerapp registry set \
+            --name "$AZURE_CONTAINER_APP_NAME" \
+            --resource-group "$AZURE_RESOURCE_GROUP" \
+            --server "$registry_server" \
+            --identity system \
+            --output none
+          az containerapp secret set \
+            --name "$AZURE_CONTAINER_APP_NAME" \
+            --resource-group "$AZURE_RESOURCE_GROUP" \
+            --secrets \
+              "campuspulse-connection-string=$CAMPUSPULSE_CONNECTION_STRING" \
+              "campuspulse-auth-authority=$CAMPUSPULSE_AUTHORITY" \
+              "campuspulse-auth-audience=$CAMPUSPULSE_AUDIENCE" \
+            --output none
+
+      - name: Deploy image
+        env:
+          IMAGE: ${{ steps.image.outputs.name }}
+        run: |
+          set -euo pipefail
+          az containerapp update \
+            --name "$AZURE_CONTAINER_APP_NAME" \
+            --resource-group "$AZURE_RESOURCE_GROUP" \
+            --image "$IMAGE" \
+            --min-replicas 1 \
+            --set-env-vars \
+              ASPNETCORE_ENVIRONMENT=Production \
+              ASPNETCORE_HTTP_PORTS=8080 \
+              ConnectionStrings__CampusPulse=secretref:campuspulse-connection-string \
+              Authentication__Authority=secretref:campuspulse-auth-authority \
+              Authentication__Audience=secretref:campuspulse-auth-audience \
+              "Authentication__RoleClaimType=${CAMPUSPULSE_ROLE_CLAIM_TYPE:-cognito:groups}" \
+              Authentication__RequiredTokenUse=access \
+              Authentication__RequiredScope=https://campuspulse-api.example.com/api.access \
+              Authentication__RequireHttpsMetadata=true \
+            --output none
+
+      - name: Verify live and ready probes
+        run: |
+          set -euo pipefail
+          fqdn="$(az containerapp show \
+            --name "$AZURE_CONTAINER_APP_NAME" \
+            --resource-group "$AZURE_RESOURCE_GROUP" \
+            --query properties.configuration.ingress.fqdn \
+            --output tsv)"
+          if [ -z "$fqdn" ] || [ "$fqdn" = "null" ]; then
+            echo "::error::The Container App must have external ingress enabled."
+            exit 1
+          fi
+          curl --fail --silent --show-error --retry 30 --retry-delay 10 --retry-connrefused \
+            "https://$fqdn/health/live"
+          curl --fail --silent --show-error --retry 30 --retry-delay 10 --retry-connrefused \
+            "https://$fqdn/health/ready"

@@ -5,3 +5,8 @@ __pycache__/
 build/
 dist/
 .DS_Store
+
+# Local environment files; keep example templates trackable.
+.env
+.env.*
+!.env.example
